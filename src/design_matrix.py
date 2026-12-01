@@ -21,7 +21,7 @@ import pandas as pd
 DRY_COMPOUNDS = ["SOFT", "MEDIUM", "HARD"]
 
 
-def build_design_matrix(laps: pd.DataFrame):
+def build_design_matrix(laps: pd.DataFrame, min_laps: int = 20, curved: bool = False):
     """
     Turn FastF1's laps DataFrame into X (the design matrix) and y (lap times in seconds).
 
@@ -67,11 +67,17 @@ def build_design_matrix(laps: pd.DataFrame):
     # ------------------------------------------------------------------
     # Step 2: Work out which compounds were actually used in this race
     # ------------------------------------------------------------------
+    counts = clean_laps["Compound"].value_counts()
+    compounds_used = [c for c in DRY_COMPOUNDS if counts.get(c, 0) >= min_laps]
 
-    # Most races only use two of the three dry compounds. If a compound never appears,
-    # its columns would be all zeros, which would wreck the rank. So only include
-    # compounds that really show up, kept in the SOFT -> MEDIUM -> HARD order.
-    compounds_used = [c for c in DRY_COMPOUNDS if c in clean_laps["Compound"].unique()]
+    too_few = [c for c in DRY_COMPOUNDS if 0 < counts.get(c, 0) < min_laps]
+    if too_few:
+        warnings.warn(f"Ignoring {too_few}: fewer than {min_laps} clean laps each")
+
+    # Drop those laps too, otherwise they'd have no compound column to explain their pace
+    clean_laps = clean_laps[clean_laps["Compound"].isin(compounds_used)].reset_index(drop=True)
+    if clean_laps.empty:
+        raise ValueError(f"No compound had at least {min_laps} clean laps.")
 
     # ------------------------------------------------------------------
     # Step 3: Build the columns, in the same order as our hand-made matrix
@@ -94,6 +100,14 @@ def build_design_matrix(laps: pd.DataFrame):
         tyre_life_on_this_compound = clean_laps["TyreLife"].astype(float) * is_compound
         columns.append(tyre_life_on_this_compound)
         column_names.append(f"{compound.lower()}_tyre_life")
+
+    # Optional: let degradation bend. Each column is tyre_life² on that compound's laps, 0 elsewhere.
+    # A positive coefficient means wear speeds up as the tyre ages.
+    if curved:
+        for compound in compounds_used:
+            is_compound = (clean_laps["Compound"] == compound).astype(float)
+            columns.append(clean_laps["TyreLife"].astype(float) ** 2 * is_compound)
+            column_names.append(f"{compound.lower()}_tyre_life_sq")
 
     # Driver columns: one per driver, except the first (the reference driver).
     # Leaving one out stops the driver columns adding up to the same thing as
@@ -180,7 +194,7 @@ def _make_fake_race():
 
 if __name__ == "__main__":
     fake_laps, true_pace = _make_fake_race()
-    X, y, names, used = build_design_matrix(fake_laps)
+    X, y, names, used = build_design_matrix(fake_laps, min_laps=1)
 
     print("Columns:", names)
     print(X)
