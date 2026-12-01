@@ -64,3 +64,16 @@ print(rc[(rc["category"] == "Flag") & (rc["scope"] == "Track")][["lap_number", "
 print("\nYellow flags (any scope):")
 yellows = rc[rc["flag"].isin(["YELLOW", "DOUBLE YELLOW"])]
 print(yellows[["lap_number", "scope", "sector", "message"]])
+# --- Everything that starts or ends a neutralised period, in time order ---
+print("\nAll SC / VSC / yellow / red / clear messages, in order:")
+mask = (rc["category"] == "SafetyCar") | rc["flag"].isin(
+    ["YELLOW", "DOUBLE YELLOW", "CLEAR", "GREEN", "RED"])
+print(rc[mask][["date", "lap_number", "category", "flag", "scope", "sector", "message"]]
+      .to_string())
+
+import sys; sys.path.insert(0, "src")
+from openf1_loader import load_race
+
+Monza = load_race(2024, "Monza")
+print(Monza["TrackStatus"].value_counts())
+print(Monza[Monza["TrackStatus"] != "1"][["Driver", "LapNumber", "TrackStatus"]].to_string())
