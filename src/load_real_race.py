@@ -62,6 +62,15 @@ for curved in (False, True):
             print(f"{name:>22}: {r[name]:.4f}")
     print(f"{'medium − hard':>22}: {r['is_medium'] - r['is_hard']:.3f}")
 
+    resid_c = yc - Xc @ coef_c
+    miss = np.sqrt(resid_c @ resid_c / (len(yc) - Xc.shape[1]))
+    print(f"{'typical miss':>22}: {miss:.3f}")
+
+    for age in (5, 10, 15):
+        med = r["is_medium"] + r["medium_tyre_life"] * age + r.get("medium_tyre_life_sq", 0) * age**2
+        hrd = r["is_hard"]   + r["hard_tyre_life"]   * age + r.get("hard_tyre_life_sq", 0)   * age**2
+        print(f"{f'age {age}: med − hard':>22}: {med - hrd:.3f}")
+
 # Same thing as a picture
 by_lap = clean.groupby(["LapNumber", "Compound"])["residual"].mean().unstack()
 by_lap.plot(marker="o", markersize=3)
