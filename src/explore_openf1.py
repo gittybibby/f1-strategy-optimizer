@@ -48,3 +48,19 @@ print("\nCompounds:")
 print(stints["compound"].value_counts())
 print("\nStints per driver:")
 print(stints.groupby("driver_number")["stint_number"].max().value_counts())
+
+# --- Race control: incorporating safety cars and flags into our checks ---
+rc = get("race_control", session_key=session_key)
+print(f"\n=== race_control: {len(rc)} rows ===")
+print(rc.columns.tolist())
+print(rc["category"].value_counts())
+
+print("\nSafety car / VSC messages:")
+print(rc[rc["category"] == "SafetyCar"][["lap_number", "message"]])
+
+print("\nWhole-track flags:")
+print(rc[(rc["category"] == "Flag") & (rc["scope"] == "Track")][["lap_number", "flag", "message"]])
+
+print("\nYellow flags (any scope):")
+yellows = rc[rc["flag"].isin(["YELLOW", "DOUBLE YELLOW"])]
+print(yellows[["lap_number", "scope", "sector", "message"]])
