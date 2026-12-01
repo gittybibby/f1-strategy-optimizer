@@ -3,11 +3,70 @@ import pandas as pd
 
 BASE = "https://api.openf1.org/v1"
 
+# TrackStatus codes, matching FastF1's so build_design_matrix understands them.
+# "1" means green; anything else gets the lap dropped from the model.
+GREEN, YELLOW, SAFETY_CAR, RED, VSC = "1", "2", "4", "5", "6"
+
 
 def _get(endpoint, **filters):
     response = requests.get(f"{BASE}/{endpoint}", params=filters, timeout=30)
     response.raise_for_status()
     return pd.DataFrame(response.json())
+
+
+def _flag_windows(race_control):
+    """Return one row per neutralised period: columns start, end, status."""
+    rc = race_control.copy()
+    rc["date"] = pd.to_datetime(rc["date"], utc=True, format="ISO8601")
+    rc = rc.sort_values("date")
+    last_message = rc["date"].max()   # fallback end if a period is never closed
+
+    windows = []
+
+    # --- Yellows: each one ends at the next CLEAR for the same sector ---
+    yellows = rc[rc["flag"].isin(["YELLOW", "DOUBLE YELLOW"])]
+    clears = rc[(rc["flag"] == "CLEAR") & (rc["scope"] == "Sector")]
+    for _, y in yellows.iterrows():
+        same_sector = clears[(clears["sector"] == y["sector"])
+                             & (clears["date"] > y["date"])]
+        end = last_message if same_sector.empty else same_sector["date"].iloc[0]
+        windows.append({"start": y["date"], "end": end, "status": YELLOW})
+
+    # --- Red flags: each one ends at the next whole-track CLEAR or GREEN ---
+    track_resume = rc[(rc["scope"] == "Track") & rc["flag"].isin(["CLEAR", "GREEN"])]
+    for _, r in rc[rc["flag"] == "RED"].iterrows():
+        later = track_resume[track_resume["date"] > r["date"]]
+        end = last_message if later.empty else later["date"].iloc[0]
+        windows.append({"start": r["date"], "end": end, "status": RED})
+
+    # --- Safety car / VSC: from "DEPLOYED" to the next message saying it's ending ---
+    # NOTE: wording not checked against a real SC race yet (Monaco 2024 had none).
+    sc = rc[rc["category"] == "SafetyCar"]
+    msg = sc["message"].str.upper()
+    deployed = sc[msg.str.contains("DEPLOYED")]
+    ending = sc[msg.str.contains("ENDING|IN THIS LAP")]
+    for _, d in deployed.iterrows():
+        later = ending[ending["date"] > d["date"]]
+        end = last_message if later.empty else later["date"].iloc[0]
+        status = VSC if "VIRTUAL" in d["message"].upper() else SAFETY_CAR
+        windows.append({"start": d["date"], "end": end, "status": status})
+
+    return pd.DataFrame(windows, columns=["start", "end", "status"])
+
+
+def _track_status(laps, windows):
+    """Give each lap "1" if it was fully green, otherwise the code of the first period it overlaps."""
+    lap_start = pd.to_datetime(laps["date_start"], utc=True, format="ISO8601")
+    lap_end = lap_start + pd.to_timedelta(laps["lap_duration"], unit="s")
+    status = pd.Series(GREEN, index=laps.index)
+    for _, w in windows.iterrows():
+        # Two time ranges overlap if each one starts before the other ends.
+        overlaps = (lap_start < w["end"]) & (lap_end > w["start"])
+        status[overlaps & (status == GREEN)] = w["status"]
+
+    # If we don't know when a lap happened, we can't prove it was green.
+    status[lap_start.isna() | lap_end.isna()] = YELLOW
+    return status
 
 
 def load_race(year, location):
@@ -23,18 +82,13 @@ def load_race(year, location):
     stints = _get("stints", session_key=key)
     drivers = _get("drivers", session_key=key)
 
-    # --- Stop if the race had neutralised periods we can't mark yet ---
+    # --- Mark laps that overlap a yellow / red / SC / VSC period ---
     race_control = _get("race_control", session_key=key)
-    neutralised = race_control[
-        (race_control["category"] == "SafetyCar")
-        | race_control["flag"].isin(["YELLOW", "DOUBLE YELLOW", "RED"])
-    ]
-    if not neutralised.empty:
-        raise NotImplementedError(
-            f"{location} {year} had safety car / yellow / red flag periods, and "
-            "load_race can't mark those laps yet:\n"
-            f"{neutralised[['lap_number', 'category', 'flag', 'message']]}"
-        )
+    windows = _flag_windows(race_control)
+    laps["track_status"] = _track_status(laps, windows)
+    flagged = (laps["track_status"] != GREEN).sum()
+    print(f"{location} {year}: {len(windows)} flag period(s), "
+          f"{flagged} of {len(laps)} laps not fully green")
 
     # --- Join 1: give each lap its stint ---
     stint_cols = ["driver_number", "stint_number", "lap_start", "lap_end",
@@ -73,7 +127,7 @@ def load_race(year, location):
                     + (merged["lap_number"] - merged["lap_start"]) + 1,
         "LapTime": pd.to_timedelta(merged["lap_duration"], unit="s"),
         "IsAccurate": is_accurate,
-        "TrackStatus": "1",   # Safe: load_race stops above if any lap could be non-green
+        "TrackStatus": merged["track_status"],   # "1" = green; build_design_matrix drops the rest
         "Deleted": False,     # OpenF1 doesn't report deleted laps
     })
     return out.reset_index(drop=True)
