@@ -40,7 +40,9 @@ def _flag_windows(race_control):
         windows.append({"start": r["date"], "end": end, "status": RED})
 
     # --- Safety car / VSC: from "DEPLOYED" to the next message saying it's ending ---
-    # NOTE: wording not checked against a real SC race yet (Monaco 2024 had none).
+    # Checked against every 2024 race with an SC/VSC (see find_sc_races.py).
+    # Known limit: if a red flag interrupts an SC with no "IN THIS LAP" message
+    # (São Paulo 2024), the window runs to the next ending and over-drops laps.
     sc = rc[rc["category"] == "SafetyCar"]
     msg = sc["message"].str.upper()
     deployed = sc[msg.str.contains("DEPLOYED")]
@@ -58,6 +60,10 @@ def _track_status(laps, windows):
     """Give each lap "1" if it was fully green, otherwise the code of the first period it overlaps."""
     lap_start = pd.to_datetime(laps["date_start"], utc=True, format="ISO8601")
     lap_end = lap_start + pd.to_timedelta(laps["lap_duration"], unit="s")
+    # When periods overlap, label the lap with the most serious one.
+    priority = {RED: 0, SAFETY_CAR: 1, VSC: 2, YELLOW: 3}
+    windows = windows.sort_values("status", key=lambda s: s.map(priority))
+
     status = pd.Series(GREEN, index=laps.index)
     for _, w in windows.iterrows():
         # Two time ranges overlap if each one starts before the other ends.
