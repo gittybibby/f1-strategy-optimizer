@@ -23,6 +23,19 @@ def load_race(year, location):
     stints = _get("stints", session_key=key)
     drivers = _get("drivers", session_key=key)
 
+    # --- Stop if the race had neutralised periods we can't mark yet ---
+    race_control = _get("race_control", session_key=key)
+    neutralised = race_control[
+        (race_control["category"] == "SafetyCar")
+        | race_control["flag"].isin(["YELLOW", "DOUBLE YELLOW", "RED"])
+    ]
+    if not neutralised.empty:
+        raise NotImplementedError(
+            f"{location} {year} had safety car / yellow / red flag periods, and "
+            "load_race can't mark those laps yet:\n"
+            f"{neutralised[['lap_number', 'category', 'flag', 'message']]}"
+        )
+
     # --- Join 1: give each lap its stint ---
     stint_cols = ["driver_number", "stint_number", "lap_start", "lap_end",
                   "compound", "tyre_age_at_start"]
@@ -60,7 +73,7 @@ def load_race(year, location):
                     + (merged["lap_number"] - merged["lap_start"]) + 1,
         "LapTime": pd.to_timedelta(merged["lap_duration"], unit="s"),
         "IsAccurate": is_accurate,
-        "TrackStatus": "1",   # TEMPORARY: assumes a fully green race. We check this next.
+        "TrackStatus": "1",   # Safe: load_race stops above if any lap could be non-green
         "Deleted": False,     # OpenF1 doesn't report deleted laps
     })
     return out.reset_index(drop=True)
