@@ -1,7 +1,14 @@
+import json
+import time
+from pathlib import Path
+
 import requests
 import pandas as pd
 
 BASE = "https://api.openf1.org/v1"
+
+# Saved API responses, so each request only ever hits OpenF1 once.
+CACHE_DIR = Path(__file__).resolve().parent.parent / "cache" / "openf1"
 
 # TrackStatus codes, matching FastF1's so build_design_matrix understands them.
 # "1" means green; anything else gets the lap dropped from the model.
@@ -9,10 +16,25 @@ GREEN, YELLOW, SAFETY_CAR, RED, VSC = "1", "2", "4", "5", "6"
 
 
 def _get(endpoint, **filters):
-    response = requests.get(f"{BASE}/{endpoint}", params=filters, timeout=30)
-    response.raise_for_status()
-    return pd.DataFrame(response.json())
+    """Fetch one OpenF1 endpoint, reusing a saved copy if we've asked before."""
+    key = "_".join(f"{k}={v}" for k, v in sorted(filters.items()))
+    path = CACHE_DIR / endpoint / f"{key}.json"
+    if path.exists():
+        return pd.DataFrame(json.loads(path.read_text()))
 
+    for attempt in range(6):
+        response = requests.get(f"{BASE}/{endpoint}", params=filters, timeout=30)
+        if response.status_code != 429:
+            break
+        wait = 2 ** attempt                      # 1, 2, 4, 8, 16, 32 seconds
+        print(f"OpenF1 rate limit hit, waiting {wait}s...")
+        time.sleep(wait)
+    response.raise_for_status()
+
+    data = response.json()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data))
+    return pd.DataFrame(data)
 
 def _flag_windows(race_control):
     """Return one row per neutralised period: columns start, end, status."""
